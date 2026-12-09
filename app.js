@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { calculate, stacks, ingredientCounts } from './calc.js';
+import { calculate, stacks, ingredientCounts, capItems, tracks, CONTAINERS } from './calc.js';
 
 const SUPABASE_URL = 'https://bkhhcsmbpnlgsnbzblov.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_JdJa4qMmvvrD96M3fDvbQA_WGQSvzfu';
@@ -12,7 +12,7 @@ const BUILDING_COLORS = ['#d9874a', '#3fb0a4', '#9b7fd1', '#d9a441', '#5b9bd5', 
 
 const state = {
   items: [], buildings: [], session: null,
-  tab: 'items', filter: 'All', search: '',
+  tab: 'items', filter: 'All', tier: 'All', search: '', busFilter: 'All', storeSearch: '',
   targets: loadTargets(),
 };
 const $app = document.getElementById('app');
@@ -144,6 +144,8 @@ function render() {
   renderAuth();
   if (state.tab === 'items') renderItems();
   else if (state.tab === 'calc') renderCalc();
+  else if (state.tab === 'buses') renderBuses();
+  else if (state.tab === 'storage') renderStorage();
   else renderProgress();
 }
 
@@ -151,7 +153,7 @@ function render() {
 function itemCard(i) {
   const sub = i.kind === 'raw'
     ? esc(i.source || 'No source yet')
-    : `makes ${i.output_count}${i.category && !(i.building || '').includes(i.category) ? ` · ${esc(i.category)}` : ''}`;
+    : `${i.tier > 1 ? `T${i.tier} · ` : ''}makes ${i.output_count}${i.category && !(i.building || '').includes(i.category) ? ` · ${esc(i.category)}` : ''}`;
   return `<div class="item" data-item="${esc(i.name)}">
     ${ico(i)}
     <div class="grow"><div class="name">${esc(i.name)} ${i.needs_verify ? '<span class="flag" title="Verify in-game">⚠︎</span>' : ''}</div>
@@ -162,7 +164,9 @@ function itemCard(i) {
 function renderItems() {
   const chips = ['All', ...buildingNames().filter(b => crafted().some(i => i.building === b)), 'Raw inputs'];
   const q = state.search.trim().toLowerCase();
-  const match = (i) => !q || i.name.toLowerCase().includes(q) || (i.slots || []).some(s => s && s.toLowerCase().includes(q));
+  const tierOk = (i) => i.kind === 'raw' || state.tier === 'All' || `T${i.tier}` === state.tier;
+  const match = (i) => tierOk(i) && (!q || i.name.toLowerCase().includes(q) || (i.slots || []).some(s => s && s.toLowerCase().includes(q)));
+  const tiers = ['All', ...[...new Set(crafted().map(i => i.tier))].sort().map(t => `T${t}`)];
   const groups = [];
   for (const b of buildingNames()) {
     if (state.filter !== 'All' && state.filter !== b) continue;
@@ -181,12 +185,14 @@ function renderItems() {
       ${isAdmin() ? '<button class="btn" id="add">+ Item</button>' : ''}
     </div>
     <div class="chips">${chips.map(c => `<button class="chip ${c === state.filter ? 'on' : ''}" data-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div class="chips" style="padding-top:0">${tiers.map(t => `<button class="chip ${t === state.tier ? 'on' : ''}" data-tier="${t}">${t === 'All' ? 'All tiers' : `Tier ${t.slice(1)}`}</button>`).join('')}</div>
     <p class="small muted" style="margin:0">${crafted().length} crafted · ${raws().length} raw inputs</p>
     ${groups.map(([name, list]) => `<h2>${esc(name)} <span class="small">${list.length}</span></h2><div class="list">${list.map(itemCard).join('')}</div>`).join('')
       || '<p class="muted">Nothing matches.</p>'}`;
   const s = $app.querySelector('#search');
   s.oninput = () => { state.search = s.value; const pos = s.selectionStart; renderItems(); const n = $app.querySelector('#search'); n.focus(); n.setSelectionRange(pos, pos); };
   $app.querySelectorAll('[data-chip]').forEach(c => c.onclick = () => { state.filter = c.dataset.chip; renderItems(); });
+  $app.querySelectorAll('[data-tier]').forEach(c => c.onclick = () => { state.tier = c.dataset.tier; renderItems(); });
   $app.querySelectorAll('[data-item]').forEach(c => c.onclick = () => openItem(c.dataset.item));
   $app.querySelector('#add')?.addEventListener('click', () => editItem(null));
 }
@@ -217,6 +223,7 @@ function openItem(name) {
       ${gridHtml(item)}
       <p class="small" style="margin:0 0 8px"><b>Per craft:</b> ${counts.map(([n, c]) => `${c}× <span class="link" data-goto="${esc(n)}">${esc(n)}</span>`).join(', ')}</p>`
     : `<p><b>Source:</b> ${esc(item.source || '—')}<br><b>Automation:</b> ${esc(item.automation || '—')}</p>`}
+    <p class="small" style="margin:0 0 8px">${item.kind === 'crafted' ? `<b>Tier</b> ${item.tier} · ` : ''}<b>Stacks to</b> ${item.stack_size} · <b>Cap:</b> ${capText(item)}</p>
     ${item.notes ? `<p class="small"><b>Notes:</b> ${esc(item.notes)}</p>` : ''}
     <p class="small"><b>Used in:</b> ${uses.length ? uses.map(u => `<span class="link" data-goto="${esc(u.name)}">${esc(u.name)}</span>`).join(', ') : '<span class="muted">nothing yet</span>'}</p>
     <div class="row" style="justify-content:flex-end;margin-top:14px">
@@ -254,13 +261,25 @@ function editItem(item) {
         <div class="field"><label>Building</label><select id="f-building">${buildingNames().map(b => `<option ${b === it.building ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>
         <div class="field"><label>Category</label><input id="f-category" value="${esc(it.category || '')}" placeholder="e.g. Deepslate"></div>
       </div>
-      <div class="field"><label>Output per craft</label><input id="f-out" type="number" min="1" value="${it.output_count || 1}"></div>
+      <div class="two">
+        <div class="field"><label>Output per craft</label><input id="f-out" type="number" min="1" value="${it.output_count || 1}"></div>
+        <div class="field"><label>Tier</label><input id="f-tier" type="number" min="1" max="9" value="${it.tier || 1}"></div>
+      </div>
+      <div class="field"><label>Target output per hour (for bus demand)</label><input id="f-rate" type="number" min="1" value="${it.rate_per_hour || ''}" placeholder="not set"></div>
       <div class="field"><label>Crafter slots (leave blank for a disabled slot)</label>
         <div class="slots-edit">${slots.map((s, i) => `<input list="itemNames" data-slot="${i}" value="${esc(s || '')}" placeholder="${i + 1}">`).join('')}</div></div>
     </div>
     <div id="raw-fields">
       <div class="field"><label>Source</label><input id="f-source" value="${esc(it.source || '')}" placeholder="e.g. Iron farm"></div>
       <div class="field"><label>Automation</label><select id="f-auto">${AUTOMATION.map(a => `<option ${a === it.automation ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Stack size</label><select id="f-stack">${[64, 16, 1].map(n => `<option ${n === (it.stack_size || 64) ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label>As an ingredient</label><select id="f-bus">${[['auto', 'Auto (bus if 2+ users)'], ['bus', 'Always a bus'], ['direct', 'Direct feed']].map(([v, l]) => `<option value="${v}" ${v === (it.bus_mode || 'auto') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Cap container</label><select id="f-cap"><option value="">None</option>${Object.keys(CONTAINERS).map(c => `<option ${c === it.cap_container ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>Cap signal (1–15)</label><input id="f-sig" type="number" min="1" max="15" value="${it.cap_signal || ''}"></div>
     </div>
     <div class="two">
       <div class="field"><label>Status</label><select id="f-status">${STATUSES.map(s => `<option ${s === it.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
@@ -290,7 +309,12 @@ function editItem(item) {
         status: m.querySelector('#f-status').value,
         needs_verify: m.querySelector('#f-verify').checked,
         notes: m.querySelector('#f-notes').value.trim() || null,
+        stack_size: +m.querySelector('#f-stack').value,
+        bus_mode: m.querySelector('#f-bus').value,
+        cap_container: m.querySelector('#f-cap').value || null,
+        cap_signal: parseInt(m.querySelector('#f-sig').value, 10) || null,
       };
+      if (row.cap_signal && (row.cap_signal < 1 || row.cap_signal > 15)) return toast('Signal must be 1–15');
       if (row.kind === 'crafted') {
         const sl = [...m.querySelectorAll('[data-slot]')].map(x => x.value.trim() || null);
         if (!sl.some(Boolean)) return toast('Fill at least one crafter slot');
@@ -299,9 +323,12 @@ function editItem(item) {
         if (sl.includes(name)) return toast("An item can't be its own ingredient");
         const out = parseInt(m.querySelector('#f-out').value, 10);
         if (!(out > 0)) return toast('Output must be at least 1');
-        Object.assign(row, { building: m.querySelector('#f-building').value, category: m.querySelector('#f-category').value.trim() || null, output_count: out, slots: sl, source: null, automation: null });
+        const tier = parseInt(m.querySelector('#f-tier').value, 10) || 1;
+        const rate = parseInt(m.querySelector('#f-rate').value, 10) || null;
+        const hop = Object.fromEntries(Object.entries(it.hoppers || {}).filter(([k]) => sl.includes(k)));
+        Object.assign(row, { building: m.querySelector('#f-building').value, category: m.querySelector('#f-category').value.trim() || null, output_count: out, slots: sl, source: null, automation: null, tier: Math.min(9, Math.max(1, tier)), rate_per_hour: rate, hoppers: hop });
       } else {
-        Object.assign(row, { building: null, category: 'Raw', output_count: null, slots: null, source: m.querySelector('#f-source').value.trim() || null, automation: m.querySelector('#f-auto').value });
+        Object.assign(row, { building: null, category: 'Raw', output_count: null, slots: null, tier: 1, rate_per_hour: null, hoppers: {}, source: m.querySelector('#f-source').value.trim() || null, automation: m.querySelector('#f-auto').value });
       }
       e.target.disabled = true;
       let res;
@@ -317,7 +344,9 @@ function editItem(item) {
       if (!isNew && it.name !== name) {
         for (const u of usedIn(it.name)) {
           const ns = u.slots.map(s => s === it.name ? name : s);
-          const r = await sb.from('craftorio_items').update({ slots: ns }).eq('id', u.id);
+          const hop = { ...(u.hoppers || {}) };
+          if (it.name in hop) { hop[name] = hop[it.name]; delete hop[it.name]; }
+          const r = await sb.from('craftorio_items').update({ slots: ns, hoppers: hop }).eq('id', u.id);
           if (fail(r.error, `update ${u.name}`)) break;
         }
       }
@@ -364,7 +393,7 @@ function renderCalc() {
         <tr><th>Item</th><th class="num">Amount</th><th class="hide-sm">Source</th></tr>
         ${r.raw.map(x => `<tr>
           <td><span class="link" data-goto="${esc(x.name)}">${esc(x.name)}</span><div class="small muted show-sm">${esc(x.item.source || '')}</div></td>
-          <td class="num"><b>${fmt(x.qty)}</b><div class="small muted">${stacks(x.qty)}</div></td>
+          <td class="num"><b>${fmt(x.qty)}</b><div class="small muted">${stacks(x.qty, x.item.stack_size || 64)}</div></td>
           <td class="hide-sm small">${esc(x.item.source || '')}<div class="muted">${esc(x.item.automation || '')}</div></td>
         </tr>`).join('')}
       </table></div>
@@ -387,6 +416,106 @@ function renderCalc() {
   $app.querySelector('#addT').onclick = () => { state.targets.push({ name: '', qty: 64 }); rerender(); $app.querySelector(`[data-tname="${state.targets.length - 1}"]`).focus(); };
   $app.querySelector('#clearT').onclick = () => { state.targets = [{ name: '', qty: 64 }]; rerender(); };
   $app.querySelectorAll('[data-goto]').forEach(el => el.onclick = () => openItem(el.dataset.goto));
+}
+
+// ---------- shared edits ----------
+function capText(item) {
+  const n = capItems(item.cap_container, item.cap_signal, item.stack_size || 64);
+  if (n == null) return '<span class="muted">not set</span>';
+  const st = stacks(n, item.stack_size || 64);
+  return `${esc(item.cap_container)} at signal ${item.cap_signal} ≈ ${fmt(n)} items${st ? ` (${st})` : ''}`;
+}
+async function saveItem(id, patch, rerender) {
+  const row = state.items.find(i => i.id === id); if (!row) return;
+  const prev = {}; for (const k in patch) prev[k] = row[k];
+  Object.assign(row, patch); rerender();
+  const { error } = await sb.from('craftorio_items').update(patch).eq('id', id);
+  if (fail(error, 'save')) { Object.assign(row, prev); rerender(); }
+}
+
+// ---------- Buses tab ----------
+function renderBuses() {
+  const hub = state.buildings.find(b => /sort/i.test(b.name))?.name || 'Sorting Hub';
+  const all = tracks(state.items, hub);
+  const list = all.filter(t => state.busFilter === 'All' || (state.busFilter === 'Bus' ? t.mode === 'bus' : t.mode === 'direct'));
+  const busN = all.filter(t => t.mode === 'bus').length;
+  const admin = isAdmin();
+  $app.innerHTML = `
+    <div class="list" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+      <div class="card"><div class="small muted">Ingredient tracks</div><b style="font-size:22px">${all.length}</b></div>
+      <div class="card"><div class="small muted">Buses</div><b style="font-size:22px">${busN}</b></div>
+      <div class="card"><div class="small muted">Direct feeds</div><b style="font-size:22px">${all.length - busN}</b></div>
+      <div class="card"><div class="small muted">Hoppers entered</div><b style="font-size:22px">${fmt(all.reduce((a, t) => a + t.hoppers, 0))}</b></div>
+    </div>
+    <p class="small muted">One track per ingredient, each carrying a single item type. An ingredient used by 2 or more crafters gets a bus, otherwise it's fed directly, unless you've set it otherwise. Demand per hour comes from each station's target output per hour.</p>
+    <div class="chips">${['All', 'Bus', 'Direct'].map(c => `<button class="chip ${c === state.busFilter ? 'on' : ''}" data-bf="${c}">${c}</button>`).join('')}</div>
+    ${list.map(t => `
+      <div class="card" style="margin-bottom:10px">
+        <div class="row">
+          ${ico(t.item, t.name)}
+          <div class="grow"><span class="link" data-goto="${esc(t.name)}"><b>${esc(t.name)}</b></span>
+            <div class="small muted">From ${esc(t.from)} · stops at ${t.route.map(esc).join(', ')}</div></div>
+          ${admin && t.item ? `<select data-mode="${t.item.id}" class="small">${[['auto', `Auto (${t.stations.length >= 2 ? 'bus' : 'direct'})`], ['bus', 'Bus'], ['direct', 'Direct']].map(([v, l]) => `<option value="${v}" ${v === t.setMode ? 'selected' : ''}>${l}</option>`).join('')}</select>`
+            : `<span class="pill" style="background:${t.mode === 'bus' ? 'var(--accent2)' : 'var(--panel2)'};color:${t.mode === 'bus' ? '#111' : 'var(--text)'}">${t.mode === 'bus' ? 'Bus' : 'Direct'}</span>`}
+        </div>
+        <div style="overflow-x:auto"><table style="margin-top:6px;min-width:440px">
+          <tr><th>Station</th><th class="num">Per craft</th><th class="num">Target/hr</th><th class="num">Needs/hr</th><th class="num">Hoppers</th></tr>
+          ${t.stations.map(s => `<tr>
+            <td><span class="link" data-goto="${esc(s.station.name)}">${esc(s.station.name)}</span><div class="small muted">${esc(s.station.building || '')}</div></td>
+            <td class="num">${s.per}</td>
+            <td class="num">${admin ? `<input type="number" min="1" data-rate="${s.station.id}" value="${s.station.rate_per_hour || ''}" placeholder="—" style="width:76px;text-align:right">` : (s.station.rate_per_hour ? fmt(s.station.rate_per_hour) : '<span class="muted">—</span>')}</td>
+            <td class="num">${s.perHour != null ? fmt(s.perHour) : '<span class="muted">—</span>'}</td>
+            <td class="num">${admin ? `<input type="number" min="0" data-hop="${s.station.id}" data-ing="${esc(t.name)}" value="${s.hoppers ?? ''}" placeholder="—" style="width:60px;text-align:right">` : (s.hoppers ?? '<span class="muted">—</span>')}</td>
+          </tr>`).join('')}
+          <tr><td><b>Track total</b></td><td></td><td></td>
+            <td class="num"><b>${t.perHour != null ? fmt(t.perHour) : '—'}</b>${t.ratesMissing && t.perHour != null ? `<div class="small muted">${t.ratesMissing} not set</div>` : ''}</td>
+            <td class="num"><b>${t.hoppers || '—'}</b></td></tr>
+        </table></div>
+      </div>`).join('')}`;
+  $app.querySelectorAll('[data-bf]').forEach(c => c.onclick = () => { state.busFilter = c.dataset.bf; renderBuses(); });
+  $app.querySelectorAll('[data-goto]').forEach(el => el.onclick = () => openItem(el.dataset.goto));
+  $app.querySelectorAll('[data-mode]').forEach(el => el.onchange = () => saveItem(+el.dataset.mode, { bus_mode: el.value }, renderBuses));
+  $app.querySelectorAll('[data-rate]').forEach(el => el.onchange = () => {
+    const v = parseInt(el.value, 10); saveItem(+el.dataset.rate, { rate_per_hour: v > 0 ? v : null }, renderBuses);
+  });
+  $app.querySelectorAll('[data-hop]').forEach(el => el.onchange = () => {
+    const it = state.items.find(i => i.id === +el.dataset.hop);
+    const hop = { ...(it.hoppers || {}) }; const v = parseInt(el.value, 10);
+    if (v >= 0) hop[el.dataset.ing] = v; else delete hop[el.dataset.ing];
+    saveItem(it.id, { hoppers: hop }, renderBuses);
+  });
+}
+
+// ---------- Storage tab ----------
+function renderStorage() {
+  const q = state.storeSearch.trim().toLowerCase();
+  const list = [...crafted(), ...raws()].filter(i => !q || i.name.toLowerCase().includes(q));
+  const admin = isAdmin();
+  const set = state.items.filter(i => capItems(i.cap_container, i.cap_signal) != null).length;
+  $app.innerHTML = `
+    <div class="row"><input id="ssearch" class="grow" type="search" placeholder="Search items…" value="${esc(state.storeSearch)}"></div>
+    <p class="small muted">${set} of ${state.items.length} items have a cap. The cap is the comparator signal from the item's storage container that stops production. "≈ items" is the fewest of that item that reaches the signal: signal = 1 + floor(fullness × 14).</p>
+    <div class="card" style="padding:4px 8px"><table>
+      <tr><th>Item</th><th>Container</th><th class="num">Signal</th><th class="num">≈ Items</th></tr>
+      ${list.map(i => {
+        const n = capItems(i.cap_container, i.cap_signal, i.stack_size || 64);
+        return `<tr>
+          <td><span class="link" data-goto="${esc(i.name)}">${esc(i.name)}</span><div class="small muted">${i.kind === 'raw' ? 'Raw' : esc(i.building || '')}${i.stack_size !== 64 ? ` · stacks to ${i.stack_size}` : ''}</div></td>
+          <td>${admin ? `<select data-cap="${i.id}"><option value="">—</option>${Object.keys(CONTAINERS).map(c => `<option ${c === i.cap_container ? 'selected' : ''}>${c}</option>`).join('')}</select>` : esc(i.cap_container || '—')}</td>
+          <td class="num">${admin ? `<input type="number" min="1" max="15" data-sig="${i.id}" value="${i.cap_signal || ''}" placeholder="—" style="width:56px;text-align:right">` : (i.cap_signal || '—')}</td>
+          <td class="num">${n != null ? `${fmt(n)}<div class="small muted">${stacks(n, i.stack_size || 64)}</div>` : '<span class="muted">—</span>'}</td>
+        </tr>`;
+      }).join('')}
+    </table></div>`;
+  const s = $app.querySelector('#ssearch');
+  s.oninput = () => { state.storeSearch = s.value; const pos = s.selectionStart; renderStorage(); const n = $app.querySelector('#ssearch'); n.focus(); n.setSelectionRange(pos, pos); };
+  $app.querySelectorAll('[data-goto]').forEach(el => el.onclick = () => openItem(el.dataset.goto));
+  $app.querySelectorAll('[data-cap]').forEach(el => el.onchange = () => saveItem(+el.dataset.cap, { cap_container: el.value || null }, renderStorage));
+  $app.querySelectorAll('[data-sig]').forEach(el => el.onchange = () => {
+    const v = parseInt(el.value, 10);
+    if (el.value && !(v >= 1 && v <= 15)) { toast('Signal must be 1–15'); el.value = ''; return; }
+    saveItem(+el.dataset.sig, { cap_signal: v || null }, renderStorage);
+  });
 }
 
 // ---------- Progress tab ----------

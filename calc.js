@@ -74,6 +74,53 @@ export function calculate(items, targets) {
   return { steps, raw, missing: [...missing], cycle };
 }
 
+export const CONTAINERS = { 'Chest': 27, 'Double chest': 54, 'Barrel': 27, 'Shulker box': 27, 'Hopper': 5, 'Dropper': 9, 'Dispenser': 9 };
+
+/**
+ * Fewest items of one kind that make a comparator read at least `signal` from the container.
+ * Vanilla: signal = floor(1 + fullness * 14), fullness = sum(count / stackSize) / slots.
+ */
+export function capItems(container, signal, stackSize = 64) {
+  const slots = CONTAINERS[container];
+  if (!slots || !(signal >= 1 && signal <= 15)) return null;
+  if (signal === 1) return 1;
+  return Math.ceil((signal - 1) / 14 * slots * stackSize);
+}
+
+/**
+ * One track per ingredient that any crafter uses.
+ * Mode 'auto' gives a bus when 2+ crafted items use it, otherwise a direct feed.
+ * Demand per hour uses each consumer's rate_per_hour (items it should make per hour).
+ */
+export function tracks(items, hubName = 'Sorting Hub') {
+  const byName = new Map(items.map(i => [i.name, i]));
+  const map = new Map();
+  for (const c of items) {
+    if (c.kind !== 'crafted') continue;
+    for (const [ing, per] of ingredientCounts(c.slots)) {
+      if (!map.has(ing)) map.set(ing, []);
+      const perHour = c.rate_per_hour ? Math.ceil(c.rate_per_hour / (c.output_count || 1)) * per : null;
+      const hoppers = c.hoppers && Number.isFinite(+c.hoppers[ing]) ? +c.hoppers[ing] : null;
+      map.get(ing).push({ station: c, per, perHour, hoppers });
+    }
+  }
+  return [...map.entries()].map(([name, stations]) => {
+    const item = byName.get(name) || null;
+    const setMode = item?.bus_mode || 'auto';
+    const mode = setMode === 'auto' ? (stations.length >= 2 ? 'bus' : 'direct') : setMode;
+    const from = !item ? '?' : item.kind === 'raw' ? hubName : (item.building || '?');
+    const route = [...new Set(stations.map(s => s.station.building || '?'))];
+    const known = stations.filter(s => s.perHour != null);
+    return {
+      name, item, mode, setMode, from, route,
+      stations: stations.sort((a, b) => (a.station.building || '').localeCompare(b.station.building || '') || a.station.name.localeCompare(b.station.name)),
+      perHour: known.length ? known.reduce((a, s) => a + s.perHour, 0) : null,
+      ratesMissing: stations.length - known.length,
+      hoppers: stations.reduce((a, s) => a + (s.hoppers || 0), 0),
+    };
+  }).sort((a, b) => b.stations.length - a.stations.length || a.name.localeCompare(b.name));
+}
+
 /** "1,234 (19 stacks + 18)" style text for an amount, 64 per stack. */
 export function stacks(n, size = 64) {
   const s = Math.floor(n / size), r = n % size;
