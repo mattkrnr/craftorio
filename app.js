@@ -628,6 +628,11 @@ function editBuilding(b) {
 }
 
 // ---------- start ----------
+// Opened from mattkrnr.github.io (?from=home): show "← Apps". Remembered for the tab so it survives sign-in redirects.
+try {
+  if (new URLSearchParams(location.search).get('from') === 'home') sessionStorage.setItem('fromHome', '1');
+  if (sessionStorage.getItem('fromHome')) document.getElementById('homeLink').classList.remove('hidden');
+} catch (_) {}
 const { data } = await sb.auth.getSession();
 state.session = data.session;
 sb.auth.onAuthStateChange((_e, session) => {
