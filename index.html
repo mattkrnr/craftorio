@@ -78,6 +78,7 @@
   .target { display: grid; grid-template-columns: 1fr 90px 34px; gap: 6px; margin-bottom: 6px; }
   .calc-wrap { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
   .auth { margin-left: 8px; }
+  .builds-link { color: var(--accent2); text-decoration: none; white-space: nowrap; font-size: 14px; }
   .show-sm { display: none; }
   @media (max-width: 760px) {
     .calc-wrap { grid-template-columns: 1fr; }
@@ -85,7 +86,8 @@
     nav { order: 3; width: 100%; margin: 0; }
     nav button { flex: 1; padding: 8px 4px; font-size: 14px; }
     .calc-label { display: none; }
-    .auth { margin-left: auto; }
+    .builds-link { margin-left: auto; }
+    .auth { margin-left: 8px; }
     .hide-sm { display: none; }
     .show-sm { display: block; }
   }
@@ -103,6 +105,7 @@
       <button data-tab="storage">Storage</button>
       <button data-tab="progress">Progress</button>
     </nav>
+    <a class="builds-link" href="/minecraft-projects/#/p/d701fb39-da49-4ae2-92aa-2fdd0633961d/3d" title="3D build, materials and palette in Minecraft Projects">⛏️ 3D build</a>
     <div class="auth" id="auth"></div>
   </div>
 </header>
